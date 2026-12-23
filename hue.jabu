@@ -1,0 +1,219 @@
+import jabu/image
+
+pub struct Highlight {
+    hex: str
+    r: int
+    g: int
+    b: int
+    quantity: int
+    percentage: int
+}
+
+fn distance2(r1: int, g1: int, b1: int, r2: int, g2: int, b2: int): int {
+    let dr = r1 - r2
+    let dg = g1 - g2
+    let db = b1 - b2
+    return dr * dr + dg * dg + db * db
+}
+
+pub fn from_pixels(pixels: [image.Color], how_many: int): [Highlight] {
+    let bucket_shift = 16
+    let min_cluster_distance2 = 2000
+    let min_percentage = 1
+
+    var count: {int: int} = {}
+    var sum_r: {int: int} = {}
+    var sum_g: {int: int} = {}
+    var sum_b: {int: int} = {}
+    var total = 0
+
+    for color in pixels {
+        if color.a < 128 {
+            continue
+        }
+        let key = (color.r / bucket_shift) * 256
+            + (color.g / bucket_shift) * 16
+            + color.b / bucket_shift
+        count[key] = (count.get(key) ?? 0) + 1
+        sum_r[key] = (sum_r.get(key) ?? 0) + color.r
+        sum_g[key] = (sum_g.get(key) ?? 0) + color.g
+        sum_b[key] = (sum_b.get(key) ?? 0) + color.b
+        total = total + 1
+    }
+
+    var empty: [Highlight] = []
+    if total == 0 or how_many <= 0 {
+        return empty
+    }
+
+    var g_qty: [int] = []
+    var g_r: [int] = []
+    var g_g: [int] = []
+    var g_b: [int] = []
+    for key in count.keys() {
+        let q = count[key]
+        g_qty.add(q)
+        g_r.add(sum_r[key] / q)
+        g_g.add(sum_g[key] / q)
+        g_b.add(sum_b[key] / q)
+    }
+
+    var centers: [int] = []
+    while centers.length < how_many {
+        var best = -1
+        var best_qty = 0
+        for i, q in g_qty {
+            if q <= best_qty {
+                continue
+            }
+            var far = true
+            for c in centers {
+                if distance2(g_r[i], g_g[i], g_b[i], g_r[c], g_g[c], g_b[c]) < min_cluster_distance2 {
+                    far = false
+                    break
+                }
+            }
+            if far {
+                best = i
+                best_qty = q
+            }
+        }
+        if best < 0 {
+            break
+        }
+        centers.add(best)
+    }
+
+    if centers.length == 0 {
+        return empty
+    }
+
+    var k_qty: [int] = []
+    var k_r: [int] = []
+    var k_g: [int] = []
+    var k_b: [int] = []
+    for c in centers {
+        k_qty.add(0)
+        k_r.add(0)
+        k_g.add(0)
+        k_b.add(0)
+    }
+
+    let first_center = centers[0]
+    for i, q in g_qty {
+        var near = 0
+        var smallest = distance2(
+            g_r[i], g_g[i], g_b[i],
+            g_r[first_center], g_g[first_center], g_b[first_center]
+        )
+        var j = 1
+        while j < centers.length {
+            let c = centers[j]
+            let d = distance2(g_r[i], g_g[i], g_b[i], g_r[c], g_g[c], g_b[c])
+            if d < smallest {
+                smallest = d
+                near = j
+            }
+            j = j + 1
+        }
+        k_qty[near] = k_qty[near] + q
+        k_r[near] = k_r[near] + g_r[i] * q
+        k_g[near] = k_g[near] + g_g[i] * q
+        k_b[near] = k_b[near] + g_b[i] * q
+    }
+
+    var result: [Highlight] = []
+    for i, q in k_qty {
+        if q * 100 < total * min_percentage {
+            continue
+        }
+        let r = k_r[i] / q
+        let g = k_g[i] / q
+        let b = k_b[i] / q
+        result.add(Highlight {
+            hex: image.rgb(r, g, b).hex(),
+            r: r,
+            g: g,
+            b: b,
+            quantity: q,
+            percentage: q * 100 / total
+        })
+    }
+
+    var a = 1
+    while a < result.length {
+        let current = result[a]
+        var b = a - 1
+        while b >= 0 and result[b].quantity < current.quantity {
+            result[b + 1] = result[b]
+            b = b - 1
+        }
+        result[b + 1] = current
+        a = a + 1
+    }
+    return result
+}
+
+pub fn from_image(photo: image.Image, how_many: int): [Highlight] {
+    let downscale_size = 100
+    return from_pixels(photo.fit(downscale_size).pixels(), how_many)
+}
+
+pub fn extract(path: str, how_many: int): [Highlight] ! str {
+    let photo = image.load(path)?
+    return from_image(photo, how_many)
+}
+
+pub fn dominant(path: str): Highlight ! str {
+    let colors = extract(path, 6)?
+    if colors.length == 0 {
+        return error("the image has no visible pixels")
+    }
+    return colors[0]
+}
+
+pub fn text_color(background: str): str {
+    let dark_text_threshold = 140
+    let color = image.from_hex(background) ?? image.rgb(255, 255, 255)
+    let brightness = (color.r * 299 + color.g * 587 + color.b * 114) / 1000
+    if brightness > dark_text_threshold {
+        return "#000000"
+    }
+    return "#ffffff"
+}
+
+pub fn colors_in_text(text: str): [str] {
+    let digits = "0123456789abcdefABCDEF"
+    var found: [str] = []
+    let parts = text.split("#")
+    var i = 1
+    while i < parts.length {
+        var hex = ""
+        for letter in parts[i].chars() {
+            if digits.has(letter) {
+                hex = hex + letter
+            } else {
+                break
+            }
+        }
+        let len = hex.length
+        let valid = len == 3 or len == 4 or len == 6 or len == 8
+        if valid {
+            var base = hex
+            if len == 4 {
+                base = hex.slice(0, 3)
+            } else if len == 8 {
+                base = hex.slice(0, 6)
+            }
+            let color = image.from_hex("#" + base)
+            if let c = color {
+                let normal = c.hex()
+                if !found.has(normal) {
+                    found.add(normal)
+                }
+            }
+        }
+        i = i + 1
+    }
+    return found
+}
